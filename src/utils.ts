@@ -172,6 +172,28 @@ export function isVideoUrl(url: string): boolean {
   }
 }
 
+// Returns true for pure playlist URLs (has list= but no v= video ID).
+// These get fetched with startPlaylistFetch instead of startMetadataFetch.
+export function isPlaylistUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return !!u.searchParams.get("list") && !u.searchParams.get("v");
+  } catch {
+    return false;
+  }
+}
+
+// Returns true when a video URL also carries a playlist ID as baggage (v= + list=).
+// The URL fetches a single video, but the playlist is available for full download.
+export function urlHasPlaylist(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return !!u.searchParams.get("list") && !!u.searchParams.get("v");
+  } catch {
+    return false;
+  }
+}
+
 // Phrases that strongly indicate a cookie/auth issue from yt-dlp's stderr.
 // `bot` is matched with word boundaries to avoid false positives like "robot", "about".
 const COOKIE_ERROR_SUBSTRINGS = [

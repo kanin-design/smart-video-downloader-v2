@@ -81,6 +81,14 @@ export interface YtDlpFormat {
   format_note?: string;
 }
 
+export interface PlaylistMetadata {
+  id: string;
+  title: string;
+  count: number;
+  uploader?: string;
+  thumbnail?: string;
+}
+
 export interface TabInfo {
   url: string;
   title: string;

@@ -6,6 +6,7 @@ import * as path from "path";
 import type {
   ExtensionPreferences,
   JobRecord,
+  PlaylistMetadata,
   VideoMetadata,
 } from "./types.js";
 import {
@@ -92,6 +93,70 @@ export function startMetadataFetch(
   };
 }
 
+// ── Playlist metadata fetch ───────────────────────────────────────────────────
+
+export function startPlaylistFetch(
+  url: string,
+  prefs: ExtensionPreferences,
+  onSuccess: (meta: PlaylistMetadata) => void,
+  onError: (err: string) => void,
+): CancelFetch {
+  const ytdlp = findExecutable("yt-dlp");
+  if (!ytdlp) {
+    onError("yt-dlp is not installed");
+    return { cancel: () => {} };
+  }
+
+  const args: string[] = [];
+  if (prefs.forceIpv4) args.push("--force-ipv4");
+  if (cookieFileExists()) args.push("--cookies", getCookieFile());
+  // --flat-playlist skips per-video requests; -J returns a single JSON object.
+  args.push("--flat-playlist", "-J", url);
+
+  let cancelled = false;
+  const proc = execa(ytdlp, args, { env: getEnv(), reject: false });
+
+  (async () => {
+    try {
+      const result = await proc;
+      if (cancelled) return;
+      if ((result.exitCode ?? 1) !== 0) {
+        onError(
+          result.stderr || result.stdout || "Could not fetch playlist info",
+        );
+        return;
+      }
+      const data = JSON.parse(result.stdout) as {
+        id?: string;
+        title?: string;
+        playlist_count?: number;
+        uploader?: string;
+        thumbnail?: string;
+        entries?: { thumbnail?: string }[];
+      };
+      onSuccess({
+        id: String(data.id ?? ""),
+        title: data.title ?? "Playlist",
+        count: data.playlist_count ?? data.entries?.length ?? 0,
+        uploader: data.uploader,
+        thumbnail: data.entries?.[0]?.thumbnail ?? data.thumbnail,
+      });
+    } catch (err: unknown) {
+      if (cancelled) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("killed") || msg.includes("cancel")) return;
+      onError(msg);
+    }
+  })();
+
+  return {
+    cancel: () => {
+      cancelled = true;
+      proc.kill();
+    },
+  };
+}
+
 // ── Log helpers ──────────────────────────────────────────────────────────────
 
 function readLog(logFile: string): string {
@@ -122,10 +187,29 @@ function buildOutputPath(
   title: string,
   videoId: string,
   uploader?: string,
+  playlistMode?: boolean,
 ): string {
   const dir = resolveDownloadPath(prefs.downloadPath);
   const ext = format.type === "audio" ? "m4a" : "mp4";
   const isHeadless = format.type === "headless";
+
+  // Playlist downloads use yt-dlp token templates so every video in the
+  // playlist gets its own resolved filename. Videos are grouped into a
+  // subfolder named after the playlist (%(playlist_title)s).
+  if (playlistMode) {
+    const vars = { uploader: "%(uploader)s", title: "%(title)s", id: "%(id)s" };
+    const stemTemplate = prefs.prefixUploaderInFilename
+      ? FILENAME_TEMPLATE_WITH_UPLOADER
+      : FILENAME_TEMPLATE_TITLE_ONLY;
+    const fullTemplate = prefs.includeIdInFilename
+      ? stemTemplate + ID_SUFFIX_TEMPLATE
+      : stemTemplate;
+    return path.join(
+      dir,
+      "%(playlist_title)s",
+      `${fillTemplate(fullTemplate, vars)}.${ext}`,
+    );
+  }
 
   // Headless passes literal yt-dlp tokens that get resolved at download time.
   // View-mode passes sanitized real strings.
@@ -168,6 +252,7 @@ function buildYtdlpArgs(job: JobRecord, prefs: ExtensionPreferences): string[] {
     job.title,
     job.id.slice(0, job.id.lastIndexOf("-")),
     job.uploader,
+    job.playlistMode,
   );
 
   const base = [

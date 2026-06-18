@@ -24,6 +24,7 @@ import {
   cancelDownload,
   startDownload,
   startMetadataFetch,
+  startPlaylistFetch,
   type CancelFetch,
 } from "./downloader.js";
 import {
@@ -38,6 +39,7 @@ import type {
   CompletedJob,
   ExtensionPreferences,
   JobRecord,
+  PlaylistMetadata,
   VideoMetadata,
   YtDlpFormat,
 } from "./types.js";
@@ -51,12 +53,14 @@ import {
   formatFileSize,
   formatProgressTag,
   getResolutionColor,
+  isPlaylistUrl,
   isValidUrl,
   resolveDownloadPath,
   selectBestAudioFormat,
   selectBestFormat,
   stripSiteNameSuffix,
   truncateTitle,
+  urlHasPlaylist,
 } from "./utils.js";
 import CookieSettings from "./cookie-settings.js";
 
@@ -72,7 +76,9 @@ type VideoState =
       allFormats: YtDlpFormat[];
       bestFormat: YtDlpFormat | null;
       audioFormat: YtDlpFormat | null;
+      hasPlaylist: boolean;
     }
+  | { type: "playlist"; meta: PlaylistMetadata }
   | { type: "cookieError" }
   | { type: "error"; message: string };
 
@@ -193,51 +199,63 @@ export default function DownloadManager() {
       return;
     }
 
-    // Fetch metadata
+    // Fetch metadata — route to playlist or video fetch based on URL shape
     setVideoState({ type: "loading" });
-    fetchRef.current = startMetadataFetch(
-      searchText,
-      prefs,
-      (meta) => {
-        const allFormats = deduplicateFormats(meta.formats);
-        const bestFormat = selectBestFormat(
-          allFormats,
-          prefs.maxQuality,
-          prefs.preferredCodec,
-        );
-        const audioFormat = selectBestAudioFormat(meta.formats);
-        setVideoState({
-          type: "loaded",
-          meta,
-          allFormats,
-          bestFormat,
-          audioFormat,
-        });
-      },
-      (msg, isCookie) => {
-        if (isCookie) {
-          setVideoState({ type: "cookieError" });
-          // Only fire the toast when the EmptyView won't be visible (i.e. when
-          // active or completed items already populate the list and would
-          // otherwise hide the EmptyView). Two surfaces for the same problem
-          // is a double signal; the EmptyView alone is enough when it shows.
-          const itemsVisible =
-            getJobs().some((j) => !j.completedAt) ||
-            getJobs().some(
-              (j) => j.completedAt && j.filePath && existsSync(j.filePath),
-            );
-          if (itemsVisible) {
-            showToast({
-              style: Toast.Style.Failure,
-              title: "Cookies Required",
-              message: "Press ⌘⇧K to re-extract cookies",
-            });
+
+    if (isPlaylistUrl(searchText)) {
+      fetchRef.current = startPlaylistFetch(
+        searchText,
+        prefs,
+        (meta) => setVideoState({ type: "playlist", meta }),
+        (msg) => setVideoState({ type: "error", message: msg }),
+      );
+    } else {
+      const inPlaylist = urlHasPlaylist(searchText);
+      fetchRef.current = startMetadataFetch(
+        searchText,
+        prefs,
+        (meta) => {
+          const allFormats = deduplicateFormats(meta.formats);
+          const bestFormat = selectBestFormat(
+            allFormats,
+            prefs.maxQuality,
+            prefs.preferredCodec,
+          );
+          const audioFormat = selectBestAudioFormat(meta.formats);
+          setVideoState({
+            type: "loaded",
+            meta,
+            allFormats,
+            bestFormat,
+            audioFormat,
+            hasPlaylist: inPlaylist,
+          });
+        },
+        (msg, isCookie) => {
+          if (isCookie) {
+            setVideoState({ type: "cookieError" });
+            // Only fire the toast when the EmptyView won't be visible (i.e. when
+            // active or completed items already populate the list and would
+            // otherwise hide the EmptyView). Two surfaces for the same problem
+            // is a double signal; the EmptyView alone is enough when it shows.
+            const itemsVisible =
+              getJobs().some((j) => !j.completedAt) ||
+              getJobs().some(
+                (j) => j.completedAt && j.filePath && existsSync(j.filePath),
+              );
+            if (itemsVisible) {
+              showToast({
+                style: Toast.Style.Failure,
+                title: "Cookies Required",
+                message: "Press ⌘⇧K to re-extract cookies",
+              });
+            }
+          } else {
+            setVideoState({ type: "error", message: msg });
           }
-        } else {
-          setVideoState({ type: "error", message: msg });
-        }
-      },
-    );
+        },
+      );
+    }
 
     return () => {
       fetchRef.current?.cancel();
@@ -370,6 +388,7 @@ export default function DownloadManager() {
     bestFormat: YtDlpFormat | null,
     audioFormat: YtDlpFormat | null,
     allFormats: YtDlpFormat[],
+    hasPlaylist: boolean,
   ) {
     async function doDownload(
       format: JobRecord["format"],
@@ -411,6 +430,14 @@ export default function DownloadManager() {
           icon={Icon.Download}
           onAction={() => doDownload(downloadFormat)}
         />
+        {hasPlaylist && (
+          <Action
+            title="Download Full Playlist"
+            icon={Icon.List}
+            shortcut={{ modifiers: ["cmd", "shift"], key: "p" }}
+            onAction={() => doDownload({ type: "best" }, true)}
+          />
+        )}
         {audioFormat && (
           <Action
             title={audioActionTitle(audioFormat)}
@@ -437,14 +464,44 @@ export default function DownloadManager() {
             ))}
           </ActionPanel.Section>
         )}
-        <ActionPanel.Section title="Playlist">
-          <Action
-            title="Download Full Playlist"
-            icon={Icon.List}
-            shortcut={{ modifiers: ["cmd", "shift"], key: "p" }}
-            onAction={() => doDownload({ type: "best" }, true)}
-          />
-        </ActionPanel.Section>
+        <CookieSection
+          onCookiesExtracted={onCookiesExtracted}
+          pushCookieSettings={pushCookieSettings}
+        />
+      </ActionPanel>
+    );
+  }
+
+  function playlistItemActions(meta: PlaylistMetadata) {
+    async function doDownloadPlaylist() {
+      try {
+        startDownload(
+          searchText,
+          meta.id || "playlist",
+          meta.title,
+          meta.thumbnail ?? "",
+          { type: "best" },
+          prefs,
+          meta.uploader,
+          true,
+        );
+        setSearchText("");
+      } catch (err) {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: "Could not start download",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return (
+      <ActionPanel>
+        <Action
+          title="Download Playlist"
+          icon={Icon.Download}
+          onAction={doDownloadPlaylist}
+        />
         <CookieSection
           onCookiesExtracted={onCookiesExtracted}
           pushCookieSettings={pushCookieSettings}
@@ -530,8 +587,13 @@ export default function DownloadManager() {
     allFormats: YtDlpFormat[],
     bestFormat: YtDlpFormat | null,
     audioFormat: YtDlpFormat | null,
+    hasPlaylist: boolean,
   ) {
     const dur = meta.duration ? formatDuration(meta.duration) : undefined;
+    const accessories: List.Item.Accessory[] = hasPlaylist
+      ? [{ tag: { value: "In Playlist", color: Color.SecondaryText } }]
+      : [];
+
     return (
       <List.Section title="Video">
         <List.Item
@@ -542,7 +604,33 @@ export default function DownloadManager() {
             fallback: Icon.Video,
             mask: Image.Mask.RoundedRectangle,
           }}
-          actions={videoItemActions(meta, bestFormat, audioFormat, allFormats)}
+          accessories={accessories.length > 0 ? accessories : undefined}
+          actions={videoItemActions(
+            meta,
+            bestFormat,
+            audioFormat,
+            allFormats,
+            hasPlaylist,
+          )}
+        />
+      </List.Section>
+    );
+  }
+
+  function renderPlaylistSection(meta: PlaylistMetadata) {
+    const countLabel = `${meta.count} video${meta.count !== 1 ? "s" : ""}`;
+    return (
+      <List.Section title="Playlist">
+        <List.Item
+          title={truncateTitle(meta.title)}
+          subtitle={meta.uploader}
+          icon={{
+            source: meta.thumbnail ?? Icon.List,
+            fallback: Icon.List,
+            mask: Image.Mask.RoundedRectangle,
+          }}
+          accessories={[{ tag: { value: countLabel, color: Color.Blue } }]}
+          actions={playlistItemActions(meta)}
         />
       </List.Section>
     );
@@ -564,13 +652,17 @@ export default function DownloadManager() {
       {/* URL-matched completed download */}
       {videoState.type === "urlMatch" && renderUrlMatchSection(videoState.job)}
 
-      {/* Loaded metadata — video item */}
+      {/* Pure playlist URL */}
+      {videoState.type === "playlist" && renderPlaylistSection(videoState.meta)}
+
+      {/* Loaded metadata — video item (with optional playlist context) */}
       {videoState.type === "loaded" &&
         renderLoadedVideoSection(
           videoState.meta,
           videoState.allFormats,
           videoState.bestFormat,
           videoState.audioFormat,
+          videoState.hasPlaylist,
         )}
 
       {/* Active downloads */}
