@@ -30,6 +30,14 @@ export function ensureInitialized(): Promise<void> {
 
 async function doInit(): Promise<void> {
   loadJobsSync();
+  // Earlier versions kept a cookies file between downloads; this one keeps
+  // none, so delete it.
+  try {
+    const { removeSavedCookies } = await import("./cookies.js");
+    await removeSavedCookies();
+  } catch {
+    // ignore — it is retried on the next start
+  }
   const { resumeDownloads } = await import("./downloader.js");
   await resumeDownloads();
   initialized = true;

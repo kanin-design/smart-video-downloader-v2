@@ -14,11 +14,11 @@ import {
   showInFinder,
   showToast,
   Toast,
-  useNavigation,
 } from "@raycast/api";
 import { existsSync, rmSync, statSync } from "fs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CookieSection } from "./components/CookieSection.js";
+import { SignInActions } from "./components/SignInActions.js";
+import type { CookieFailure } from "./cookie-errors.js";
 import { InstallerView } from "./components/InstallerView.js";
 import {
   cancelDownload,
@@ -46,7 +46,6 @@ import type {
 import {
   audioActionTitle,
   checkDependencies,
-  cookieFileExists,
   deduplicateFormats,
   formatActionTitle,
   formatDuration,
@@ -62,7 +61,6 @@ import {
   truncateTitle,
   urlHasPlaylist,
 } from "./utils.js";
-import CookieSettings from "./cookie-settings.js";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -79,7 +77,7 @@ type VideoState =
       hasPlaylist: boolean;
     }
   | { type: "playlist"; meta: PlaylistMetadata }
-  | { type: "cookieError" }
+  | { type: "signIn"; failure: CookieFailure }
   | { type: "error"; message: string };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -139,7 +137,6 @@ function completedAccessories(
 
 export default function DownloadManager() {
   const prefs = getPreferenceValues<ExtensionPreferences>();
-  const { push } = useNavigation();
 
   // All hooks before any early return
   const [searchText, setSearchText] = useState("");
@@ -207,7 +204,7 @@ export default function DownloadManager() {
         searchText,
         prefs,
         (meta) => setVideoState({ type: "playlist", meta }),
-        (msg) => setVideoState({ type: "error", message: msg }),
+        (msg, signIn) => showFetchError(msg, signIn),
       );
     } else {
       const inPlaylist = urlHasPlaylist(searchText);
@@ -231,29 +228,7 @@ export default function DownloadManager() {
             hasPlaylist: inPlaylist,
           });
         },
-        (msg, isCookie) => {
-          if (isCookie) {
-            setVideoState({ type: "cookieError" });
-            // Only fire the toast when the EmptyView won't be visible (i.e. when
-            // active or completed items already populate the list and would
-            // otherwise hide the EmptyView). Two surfaces for the same problem
-            // is a double signal; the EmptyView alone is enough when it shows.
-            const itemsVisible =
-              getJobs().some((j) => !j.completedAt) ||
-              getJobs().some(
-                (j) => j.completedAt && j.filePath && existsSync(j.filePath),
-              );
-            if (itemsVisible) {
-              showToast({
-                style: Toast.Style.Failure,
-                title: "Cookies Required",
-                message: "Press ⌘⇧K to re-extract cookies",
-              });
-            }
-          } else {
-            setVideoState({ type: "error", message: msg });
-          }
-        },
+        (msg, signIn) => showFetchError(msg, signIn),
       );
     }
 
@@ -263,13 +238,32 @@ export default function DownloadManager() {
     };
   }, [searchText, phase, refetchCount]);
 
-  // Cookie retry callback
-  const onCookiesExtracted = useCallback(
-    () => setRefetchCount((c) => c + 1),
-    [],
-  );
-  function pushCookieSettings() {
-    push(<CookieSettings onSuccess={onCookiesExtracted} />);
+  const retryFetch = useCallback(() => setRefetchCount((c) => c + 1), []);
+
+  function showFetchError(message: string, signIn: CookieFailure | null) {
+    if (!signIn) {
+      setVideoState({ type: "error", message });
+      return;
+    }
+    setVideoState({ type: "signIn", failure: signIn });
+    // The EmptyView explains it, but it is hidden when the list has items.
+    const itemsVisible = getJobs().some(
+      (j) => !j.completedAt || (j.filePath && existsSync(j.filePath)),
+    );
+    if (itemsVisible) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: signIn.title,
+        message: signIn.message,
+        primaryAction: {
+          title: "Try Again",
+          onAction: (toast) => {
+            toast.hide();
+            retryFetch();
+          },
+        },
+      });
+    }
   }
 
   // ── Installer phase ────────────────────────────────────────────────────────
@@ -373,12 +367,6 @@ export default function DownloadManager() {
             />
           )}
         </ActionPanel.Section>
-        {isMatchItem && (
-          <CookieSection
-            onCookiesExtracted={onCookiesExtracted}
-            pushCookieSettings={pushCookieSettings}
-          />
-        )}
       </ActionPanel>
     );
   }
@@ -464,10 +452,6 @@ export default function DownloadManager() {
             ))}
           </ActionPanel.Section>
         )}
-        <CookieSection
-          onCookiesExtracted={onCookiesExtracted}
-          pushCookieSettings={pushCookieSettings}
-        />
       </ActionPanel>
     );
   }
@@ -502,10 +486,6 @@ export default function DownloadManager() {
           icon={Icon.Download}
           onAction={doDownloadPlaylist}
         />
-        <CookieSection
-          onCookiesExtracted={onCookiesExtracted}
-          pushCookieSettings={pushCookieSettings}
-        />
       </ActionPanel>
     );
   }
@@ -516,21 +496,17 @@ export default function DownloadManager() {
   // state — the spinner is enough and avoids a static-icon-next-to-spinner look.
 
   function renderEmptyView() {
-    if (videoState.type === "cookieError") {
-      const hasCookies = cookieFileExists();
-      const desc = hasCookies
-        ? "This site blocked the download — your cookies may have expired. Press ⌘⇧K to re-connect."
-        : "This site requires sign-in cookies. Open Cookie Settings to connect your browser.";
+    if (videoState.type === "signIn") {
       return (
         <List.EmptyView
           icon={Icon.Lock}
-          title="Cookies Required"
-          description={desc}
+          title={videoState.failure.title}
+          description={videoState.failure.message}
           actions={
             <ActionPanel>
-              <CookieSection
-                onCookiesExtracted={onCookiesExtracted}
-                pushCookieSettings={pushCookieSettings}
+              <SignInActions
+                failure={videoState.failure}
+                onRetry={retryFetch}
               />
             </ActionPanel>
           }
@@ -548,14 +524,10 @@ export default function DownloadManager() {
     }
     // Idle / loading — when loading the list spinner covers feedback; the
     // idle copy under it is fine to keep in view.
-    const hasCookies = cookieFileExists();
-    const title = hasCookies
-      ? "No downloads yet · Cookies active"
-      : "No downloads yet";
     return (
       <List.EmptyView
         icon={{ source: "extension-icon.png" }}
-        title={title}
+        title="No downloads yet"
         description="Paste a video URL to download. Your history will appear here."
       />
     );

@@ -7,6 +7,6 @@
 - Playlist support: paste a playlist URL to download every video, or grab the full playlist from any video that belongs to one
 - Download Video: detect the video in your active browser tab and preview metadata before downloading
 - Quick Download: instant global hotkey that downloads the active browser tab's video headlessly, no UI required
-- Cookie Settings: extract cookies from your browser to download age-restricted, members-only, or sign-in-protected content
+- Sign-in when a site asks: reads only that site's cookies from your browser, for that download, and keeps none afterwards
 - Downloads run fully detached from Raycast — closing Raycast or your terminal does not interrupt an in-progress download
 - Auto-installs yt-dlp and ffmpeg via Homebrew if missing

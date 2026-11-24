@@ -10,7 +10,7 @@ Most yt-dlp wrappers on Raycast need the separate Raycast Browser Extension inst
 
 - **No Browser Extension required.** Active-tab detection uses a native macOS Automation script (JXA), not the Raycast Browser Extension. One less thing to install, one less permission prompt to manage.
 - **Quick Download.** Bind a global hotkey and download whatever video is in your active browser tab instantly — no window opens, no format picker, just a HUD confirmation.
-- **Cookie-aware by default.** Extract cookies from any installed browser to pull age-restricted, members-only, or sign-in-gated content, with one-key re-extraction (⌘⇧K) the moment a cookie goes stale.
+- **Signs in only when a site asks.** Age-restricted, members-only and private videos, and YouTube's bot check, need you signed in. The extension then reads that one site's cookies from your browser for that download, and keeps nothing afterwards.
 - **Smart filenames.** Optional channel-name prefixing and ID suffixing keep large download folders sorted and collision-free.
 
 ## Screenshots
@@ -25,11 +25,6 @@ Detects the video playing in your active browser tab, previews its metadata, and
 
 ![Download Video](assets/screenshots/download-video.png)
 
-### Cookie Settings
-Extract cookies from your browser to download age-restricted, members-only, or sign-in-protected content.
-
-![Cookie Settings](assets/screenshots/cookie-settings.png)
-
 ## Commands
 
 | Command | Mode | Purpose |
@@ -37,7 +32,17 @@ Extract cookies from your browser to download age-restricted, members-only, or s
 | **Download Manager** | view | Primary interface — paste a URL, pick a format, track all downloads |
 | **Download Video** | view | Browser integration — detect the active tab's video, preview metadata, download |
 | **Quick Download** | no-view | Instant global hotkey — download the active browser tab's video headlessly |
-| **Cookie Settings** | view | Manage browser cookies for protected content |
+
+## Sign-in cookies
+
+Downloads start without cookies. If a site asks you to sign in, the extension reads that site's cookies (for example only youtube.com's) from the browser set in **Cookies From** (your default browser unless you change it), and tries once more. The cookies are used for that download and then deleted.
+
+macOS only lets apps with Full Disk Access read Chrome's, Brave's, Edge's and Safari's data. There are two ways to allow it:
+
+- **Smart Video Downloader Cookies** (Chrome, Brave, Edge and other Chromium browsers): a small app in `helper/` that asks for Touch ID each time it reads, and reads only the site that asked. Build and install it with `helper/build.sh`, then give it Full Disk Access. Raycast needs nothing. See [helper/README.md](helper/README.md).
+- **Full Disk Access for Raycast** (any browser): yt-dlp reads the browser itself. This gives every Raycast extension access to your files.
+
+Set **Cookies From** to Off to never read cookies.
 
 ## Requirements
 

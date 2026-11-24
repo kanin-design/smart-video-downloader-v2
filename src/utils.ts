@@ -1,6 +1,5 @@
 import { Color, environment, LocalStorage } from "@raycast/api";
 import { execSync } from "child_process";
-import { existsSync } from "fs";
 import * as os from "os";
 import * as path from "path";
 import validator from "validator";
@@ -46,10 +45,6 @@ export function findExecutable(name: string): string {
 
 export function getJobsFile(): string {
   return path.join(environment.supportPath, "jobs.json");
-}
-
-export function getCookieFile(): string {
-  return path.join(environment.supportPath, "yt-cookies.txt");
 }
 
 export function getLogDir(): string {
@@ -192,25 +187,6 @@ export function urlHasPlaylist(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-// Phrases that strongly indicate a cookie/auth issue from yt-dlp's stderr.
-// `bot` is matched with word boundaries to avoid false positives like "robot", "about".
-const COOKIE_ERROR_SUBSTRINGS = [
-  "Sign in",
-  "sign in",
-  "cookies",
-  "Login required",
-  "age-restricted",
-  "members only",
-  "Private video",
-];
-
-const BOT_DETECTION_RE = /\bbot\b/i;
-
-export function isCookieError(message: string): boolean {
-  if (BOT_DETECTION_RE.test(message)) return true;
-  return COOKIE_ERROR_SUBSTRINGS.some((s) => message.includes(s));
 }
 
 // ── CODEC ────────────────────────────────────────────────────────────────────
@@ -595,14 +571,8 @@ export async function markDepsInstalled(): Promise<void> {
   await LocalStorage.setItem(DEPS_CHECKED_KEY, true);
 }
 
-// ── COOKIE FILE CHECK ────────────────────────────────────────────────────────
-
-export function cookieFileExists(): boolean {
-  try {
-    return existsSync(getCookieFile());
-  } catch {
-    return false;
-  }
+export function newRunId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 // ── PROCESS UTILS ────────────────────────────────────────────────────────────

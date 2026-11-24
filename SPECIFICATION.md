@@ -10,7 +10,7 @@ Smart Video Downloader is a **Raycast frontend for yt-dlp**. It wraps the comman
 
 ### What It Does
 
-The extension lets users download videos from YouTube, Vimeo, Twitter/X, TikTok, Instagram, and 1000+ other sites supported by yt-dlp. It provides three distinct download paths (paste URL, detect browser tab, instant global hotkey) plus cookie management for age-restricted or sign-in protected content.
+The extension lets users download videos from YouTube, Vimeo, Twitter/X, TikTok, Instagram, and 1000+ other sites supported by yt-dlp. It provides three distinct download paths (paste URL, detect browser tab, instant global hotkey). When a site requires sign-in (age-restricted, members-only or private videos, YouTube's bot check), it reads that site's cookies from the user's browser for that download only.
 
 ### Target User
 
@@ -20,14 +20,13 @@ A power user who wants to grab videos quickly without opening a terminal or deal
 
 ## 2. Commands Overview
 
-Four commands are exposed:
+Three commands are exposed:
 
 | Command | Mode | Purpose |
 |---------|------|---------|
 | **Download Manager** | `view` | Primary interface — paste URL, pick format, track all downloads |
 | **Download Video** | `view` | Browser integration — detect video tabs, preview metadata, download |
 | **Quick Download** | `view` | Headless global hotkey — download active browser tab instantly |
-| **Cookie Settings** | `view` | Manage browser cookies for protected content |
 
 ---
 
@@ -35,26 +34,14 @@ Four commands are exposed:
 
 These components are reused across multiple commands.
 
-### Cookie Section
+### Sign-In Actions
 
-A reusable action panel section. Contains two actions:
-1. **Cookie Manager** — Pushes the Cookie Settings view onto the navigation stack (does not open a new command, just navigates within the current one)
-2. **Re-Extract Cookies** (⌘⇧K) — Re-runs cookie extraction from the last configured browser without opening a full settings screen
+Shown when a site needs the user signed in and reading the browser's cookies didn't get past it (see Section 7):
+1. **Try Again** (⌘R) — Fetches the metadata again, which reads the cookies again
+2. **Open Full Disk Access** — Only when macOS blocked access to the browser's data
+3. **Open Extension Preferences** — Only when there is no browser to read from (Cookies From is Off, or the default browser isn't supported)
 
-Appears in the following places:
-- Download Manager: New video item (when metadata loaded)
-- Download Manager: URL-matched completed download item
-- Download Manager: "Cookies Required" empty state
-- Download Video: Main action panel
-
-Does NOT appear on general completed download list items.
-
-### Extract Cookies Action
-
-The standalone ⌘⇧K action. When triggered:
-1. Reads the last-used browser name from persistent storage
-2. If no browser is stored: shows failure toast — "No browser set up — open Cookie Settings first"
-3. If browser found: shows animated toast "Re-extracting cookies from {browser}…", runs extraction, then calls back to the requesting screen so it can retry the failed operation
+Appears in the sign-in failure state of Download Manager and Download Video.
 
 ### Installer View
 
@@ -108,7 +95,6 @@ An empty state is shown:
 - **Icon:** Extension icon
 - **Title:** "No downloads yet"
 - **Description:** "YouTube, Vimeo, Twitter/X, TikTok, Instagram, and 1000+ sites"
-  - If a cookies file is active on disk: append " · Cookies active" to the description
 
 **URL typed, fetching metadata:**
 The list shows a spinner. If there are existing active or completed downloads, they remain visible below.
@@ -122,7 +108,6 @@ Show that completed download in a section titled "Downloaded" with full actions 
 5. **Remove section** (titled "Remove"):
    - **Delete File** (⌘⇧X, destructive style) — Permanently deletes the file from disk immediately with no confirmation dialog, then removes from list
    - **Remove from List** (⌘⌫) — Removes from list without deleting file
-6. **Cookie Section**
 
 **URL typed, metadata loaded for a new (non-downloaded) URL:**
 A section titled "Video" appears with one item:
@@ -135,17 +120,11 @@ Actions on the video item:
 1. **Download** (↵) — Downloads the best available format respecting user preferences. If a specific best format was identified from metadata, use that format's ID. Otherwise use yt-dlp's "bestvideo+bestaudio/best" selector.
 2. **Audio Only** (⌘⇧A) — Title shows: "Audio Only · {codec} · {bitrate} kbps · {fileSize}". Downloads as m4a at highest bitrate.
 3. **Specific Format** section — Lists every available format, one action each, titled: `"{resolution} · {codec} · {fileSize}"` (e.g., "1080p · H.264 · 45.2 MB")
-4. **Cookie Section**
 
 After download starts, clear the search text but keep the window open.
 
-**Metadata fetch failed — cookies/auth error:**
-An empty state is shown:
-- **Title:** "Cookies Required"
-- **Description:**
-  - If a cookies file already exists: "yt-dlp was detected as a bot — press ⌘⇧K to re-extract cookies"
-  - If no cookies file: "yt-dlp was detected as a bot — browser cookies are required"
-- **Actions:** Cookie Section only
+**Metadata fetch failed — the site needs sign-in, and reading cookies didn't help:**
+An empty state is shown (lock icon) with the failure's title and message from `src/cookie-errors.ts`, for example "Touch ID cancelled", "Not signed in to youtube.com", "macOS blocked access to Chrome" or "youtube.com refused your Chrome sign-in". **Actions:** Sign-In Actions. When downloads already fill the list (hiding the empty state), the same failure is also shown as a failure toast with a Try Again action.
 
 **Metadata fetch failed — other error:**
 An empty state is shown:
@@ -205,7 +184,7 @@ As the user types, validate the input. Only begin fetching metadata for valid UR
 **3. Metadata fetching:**
 Run yt-dlp with the following arguments:
 - `--force-ipv4` (only if the Force IPv4 preference is enabled)
-- `--cookies {path}` (only if the managed cookies file exists on disk)
+- `--cookies {path}` (only on the retry after a sign-in error, or when cookies were read for this URL in the last 15 minutes; see Section 7)
 - `--no-playlist` (prevent fetching entire playlists)
 - `--dump-json` (output full video metadata as JSON to stdout)
 - `--format-sort=res,ext,tbr` (sort formats by resolution, then extension, then bitrate)
@@ -213,9 +192,9 @@ Run yt-dlp with the following arguments:
 
 Must set `PYTHONUNBUFFERED="1"` in the environment and use the enhanced PATH.
 
-If the user types a new URL before the previous fetch completes, cancel the previous fetch. Errors from cancellation must be silently ignored. Other errors must be shown (cookies error or generic error depending on error type).
+If the user types a new URL before the previous fetch completes, cancel the previous fetch. Errors from cancellation must be silently ignored. Other errors must be shown (sign-in failure or generic error depending on error type).
 
-**Cookie error detection:** If the error message from yt-dlp contains any of the following strings, treat it as a cookie/auth error: `"Sign in"`, `"sign in"`, `"bot"`, `"cookies"`, `"Login required"`, `"age"`, `"members only"`, `"Private video"`.
+**Sign-in error detection:** A yt-dlp `ERROR:` line matching `SIGN_IN_ERROR_PATTERN` in `src/cookie-errors.ts` (case-insensitive: "sign in", "log in"/"login", "--cookies", "members only", "join this channel", "private video", "age-restricted", "registered users", "not a bot") means the site wants the user signed in. Warnings don't count.
 
 **4. Format deduplication:**
 yt-dlp returns hundreds of format variants. Filter and deduplicate to useful choices:
@@ -243,8 +222,8 @@ yt-dlp returns hundreds of format variants. Filter and deduplicate to useful cho
 **7. Deduplication guard:**
 If an active download already exists for the same URL, starting another download for that URL is silently ignored.
 
-**8. Cookie retry:**
-When cookies are successfully extracted (either through the Cookie Manager pushed view or the quick Re-Extract action), the metadata fetch must automatically retry with fresh cookies.
+**8. Sign-in retry:**
+When the metadata fetch fails with a sign-in error, the site's cookies are read (Section 7) and the fetch is retried once with them, automatically. Try Again repeats the whole fetch.
 
 ---
 
@@ -286,7 +265,7 @@ Detects video tabs currently open in the browser and presents the focused one wi
 
 **No video tabs:** Heading "No Video Tabs Found", subtitle prompting user to open a video on a supported site.
 
-**Cookies required:** Heading "Cookies Required", subtitle prompting user to open Actions to set up cookies.
+**Sign-in failed:** Heading with the failure's title, italicized failure message. Actions: Sign-In Actions.
 
 **Error (unsupported/other):** Heading "Not Supported", italicized error message text.
 
@@ -317,7 +296,6 @@ Detects video tabs currently open in the browser and presents the focused one wi
 2. **Audio Only** (⌘⇧A)
 3. **Specific Format** section — All available formats
 4. **Other Video Tabs** section — Other browser tabs identified as video tabs. Selecting one switches the metadata view to fetch that tab's video info.
-5. **Cookie Section**
 
 ### Functional Behavior
 
@@ -330,13 +308,13 @@ Filter for video tabs only. Sort so the active tab comes first. On initial load,
 If the browser extension API throws an error, show the Browser Extension Required view. Never show raw error messages.
 
 **3. Metadata fetch:**
-Same process as Download Manager. Same cookie args, same cancel-on-new-url behavior.
+Same process as Download Manager. Same sign-in retry, same cancel-on-new-url behavior.
 
 **4. HUD on download:**
 After a download starts, show a floating notification: `"⬇ Downloading "{title}""` and close the window.
 
-**5. Cookie retry:**
-After extraction succeeds, trigger a fresh metadata fetch automatically.
+**5. Sign-in retry:**
+Same as Download Manager.
 
 ---
 
@@ -380,51 +358,39 @@ Start the download using the tab URL, the synthetic video object, and the headle
 
 ---
 
-## 7. Command 4: Cookie Settings
+## 7. Sign-In Cookies
 
 ### Purpose
 
-Manages browser cookies for age-restricted or sign-in protected content.
+Some videos need the user signed in: age-restricted, members-only and private videos, and YouTube's "Sign in to confirm you're not a bot". yt-dlp can use the user's browser cookies for these. The extension reads them only when a site asks, only for that site, and keeps nothing between downloads. There is no cookie command and no saved cookies file.
 
-### Screen Type
+### When cookies are read
 
-**List view** with navigation title "Cookie Settings".
+Every yt-dlp run (metadata, playlist, download) starts without cookies. Only when it fails with a sign-in error (Section 4, "Sign-in error detection") are the site's cookies read, and the run is tried once more with them. If the retry fails with a sign-in error too, the failure is "{site} refused your {browser} sign-in".
 
-### Browser List
+- **Metadata and playlist fetches** (Download Manager, Download Video) read the cookies in Raycast, with an animated toast "Reading {browser} cookies for {site}…". The cookies are then kept in that command's memory for 15 minutes, keyed by URL, so downloading the same URL uses them from the start: one Touch ID covers loading and downloading a video.
+- **Downloads** retry in the detached shell script, because the download outlives Raycast and Quick Download has no view. This covers downloads that start without cookies (Quick Download, a download resumed after Raycast restarted, a site that only asks at download time) and downloads whose cookies from the last 15 minutes no longer work. The shell checks the last three `ERROR` lines of the job's log with `grep -iE` and the same pattern, logs `[cookies] Reading {browser} cookies for {site}`, reads the cookies, and runs yt-dlp once more. If reading fails, the reader's status JSON is logged and the download fails.
 
-9 browsers: Firefox, Chrome, Safari, Brave, Chromium, Edge, Opera, Vivaldi, Whale. Each shown with a globe icon.
+### Which site
 
-The browser that was most recently used for extraction shows:
-- Green "Active" tag
-- Date accessory showing when extraction last ran (tooltip: "Last extracted")
+`cookieSitesFor(url)` in `src/cookie-filter.ts`: the URL's registrable domain (`www.m.youtube.com` → `youtube.com`; `bbc.co.uk` keeps three labels), with aliases where yt-dlp reads cookies from another domain: `youtu.be` and `youtube-nocookie.com` → `youtube.com`; `twitter.com` and `x.com` → `x.com` and `twitter.com` (yt-dlp's X extractor reads `api.x.com`). Cookies for the site and its subdomains are kept; nothing else. Non-web URLs and IP addresses get no cookies.
 
-### Actions Per Browser
+### Which browser
 
-- If this browser is not active: "Extract from {Browser}"
-- If this browser is already active: "Re-Extract from {Browser}"
+The **Cookies From** preference: Default Browser (the default), a specific browser, or Off. Default Browser is looked up once per command with `NSWorkspace.URLForApplicationToOpenURL` (through `osascript -l JavaScript`) and mapped by bundle ID to Chrome, Brave, Edge, Chromium, Opera, Vivaldi, Whale, Firefox or Safari. Off, or an unsupported default browser, means a sign-in error is shown as is, with Open Extension Preferences.
 
-### Manage Section
+### How cookies are read
 
-Only shown when a browser is active (cookies are set up). Contains:
-- **Clear Saved Cookies** — Deletes the cookies file from disk and removes the stored browser name and timestamp from persistent storage
+- **Chromium browsers, with the Smart Video Downloader Cookies app installed** in `~/Applications` or `/Applications` (`helper/`, see `helper/README.md`): `open -W -n -g -a <app> --args --browser <b> --sites <comma list> --out <file> --status <status.json>`. The app holds Full Disk Access and the Keychain permission itself, asks for Touch ID naming the browser and site, queries only that site's rows, and writes an owner-only Netscape file plus a status JSON. `open -W` can return before the app quits, so the caller then waits for the status file (up to 2 minutes in Raycast, 130 s in the shell). The app refuses `*` and anything but up to four plain domains. Raycast needs no Full Disk Access.
+- **Otherwise** (Firefox, Safari, or no app): yt-dlp reads the browser. In Raycast: `yt-dlp --cookies-from-browser {browser} --cookies {file}` with no URL (the non-zero exit is expected), then the file is filtered to the site. In the shell retry: yt-dlp runs with `--cookies-from-browser {browser}` directly, so the cookies stay in its memory and no file is written. For protected browsers this needs Raycast to have Full Disk Access.
 
-### Functional Behavior
+### Files
 
-**1. Extraction process:**
-Run yt-dlp with `--cookies-from-browser {browser}` and `--cookies {output_path}` and no URL argument. yt-dlp will exit with a non-zero code because no URL was given — this is expected and should not be treated as an error. What matters is whether the cookies file was created.
+Cookie files live in `{supportPath}/cookie-runs/` (0700), are written owner-only (0600), and exist for one yt-dlp run: deleted when the run ends (by the shell for downloads), and anything older than an hour is pruned. The output of the last read (counts, errors, status; never values) is kept in `logs/cookie-read.log`. On start, the extension deletes the `yt-cookies.txt` file and stored browser name that earlier versions kept.
 
-After the command exits, check if the output file exists on disk and is larger than 100 bytes. If yes, extraction succeeded. Store the browser name and the current timestamp in persistent storage.
+### Failures
 
-**2. Toast feedback during extraction:**
-- Start: Animated toast — title "Extracting cookies from {browser}…", message "Make sure you are signed in to the site in that browser"
-- Success: Change toast to success — title "Cookies saved", message "{browser} cookies are active — press Esc to go back". Wait 1.5 seconds before notifying the requesting screen, so the "Active" tag is visible to the user before the parent screen refreshes.
-- Failure: Change toast to failure — title "Could not extract cookies", message "Make sure you are signed in to the site in {browser} and try again."
-
-**3. Integration:**
-When the cookies file exists on disk, every yt-dlp invocation (both metadata fetches and downloads) automatically passes `--cookies {path}`. The Download Manager shows cookie status in its idle empty state description.
-
-**4. Re-extraction shortcut:**
-The ⌘⇧K action is available from any download screen. It reads the stored browser name and re-runs extraction without opening the full Cookie Settings screen.
+From `src/cookie-errors.ts`, each with a title and message: macOS blocked access to the browser (with Open Full Disk Access; yt-dlp reports this as a missing database, so the folder is checked), Keychain access denied, browser not found, not signed in to {site}, Touch ID cancelled, Touch ID not answered (2-minute timeout), no browser chosen, and "{site} refused your {browser} sign-in".
 
 ---
 
@@ -464,7 +430,7 @@ Log files are stored at `{supportPath}/logs/{jobId}.log`. The log directory must
 - `--newline`
 - `--print after_move:filepath`
 - `--ffmpeg-location {ffmpeg_path}`
-- `--cookies {path}` (only if cookies file exists)
+- `--cookies {path}` (only when cookies were read for this URL in the last 15 minutes). A sign-in error triggers one retry with freshly read cookies (Section 7).
 - `-o {output_path}`
 
 **Format-specific arguments appended after the base:**
@@ -655,7 +621,7 @@ All reads from the in-memory job list are synchronous. After initial load from d
 
 ## 11. User Preferences
 
-Seven preferences in the extension manifest:
+Preferences in the extension manifest:
 
 | Preference | Key | Type | Default | Description |
 |------------|-----|------|---------|-------------|
@@ -666,6 +632,7 @@ Seven preferences in the extension manifest:
 | Max Quality | `maxQuality` | dropdown | `best` | Values: `best`, `2160`, `1440`, `1080`, `720`, `480` |
 | Include ID in Filename | `includeIdInFilename` | checkbox | off | Appends `(videoId)` to the filename |
 | Homebrew Path | `homebrewPath` | textfield | `/opt/homebrew/bin/brew` | Used for one-time dependency installation |
+| Cookies From | `cookieBrowser` | dropdown | `default` | Browser to read a site's sign-in cookies from. Values: `default`, `Chrome`, `Brave`, `Edge`, `Chromium`, `Opera`, `Vivaldi`, `Whale`, `Firefox`, `Safari`, `off` |
 
 ---
 
@@ -682,7 +649,7 @@ Seven preferences in the extension manifest:
 | ⌘⇧X | Delete File (no confirm) | Download Manager (completed items, URL-match item) |
 | ⌘⌫ | Remove from List | Download Manager (completed items, URL-match item) |
 | ⌘⇧⌫ | Clear All from List | Download Manager (completed list items only) |
-| ⌘⇧K | Re-Extract Cookies | Download Manager, Download Video |
+| ⌘R | Try Again (after a sign-in failure) | Download Manager, Download Video |
 
 **Note:** ⌘⇧D was previously used for Delete but conflicts with users who assign that combination as a global hotkey for the Quick Download command. It was replaced with ⌘⇧X. Avoid shortcut combinations that users commonly assign as global launch hotkeys.
 
@@ -765,7 +732,8 @@ All runtime files live inside the extension's support path — a directory the e
 |------|---------|
 | `jobs.json` | Persistent job list |
 | `logs/{jobId}.log` | Raw yt-dlp output, one file per download |
-| `yt-cookies.txt` | Extracted browser cookies (when active) |
+| `cookie-runs/` | One yt-dlp run's sign-in cookies, deleted when the run ends (Section 7) |
+| `logs/cookie-read.log` | Output of the last cookie read, without values |
 
 ---
 
@@ -777,8 +745,8 @@ Detected via `which` shell command with enhanced PATH on first open. Show Instal
 ### E2: Browser Extension Not Installed
 The browser extension API throws an error when not installed. Catch it and show the Browser Extension Required view. Never surface raw error messages.
 
-### E3: Cookies Required / Bot Detection
-yt-dlp errors containing any of the cookie-detection strings. Show "Cookies Required" state. Distinguish between "no cookies configured" (user needs to set up) and "cookies stale" (already configured, need re-extraction).
+### E3: Sign-In Required / Bot Detection
+A yt-dlp sign-in error triggers one cookie read and retry (Section 7). Only if that fails is the failure shown, naming its cause, with Sign-In Actions.
 
 ### E4: Invalid URL Entered
 Show idle empty state. Do not attempt metadata fetch.
@@ -825,7 +793,7 @@ Global hotkeys registered in Raycast preferences override in-command action shor
 - Completed items: Extension icon
 - Download actions: Download icon
 - Audio actions: Music icon
-- Cookie actions: Key icon
+- Sign-in failure: Lock icon; Try Again: ArrowClockwise icon
 - Open file: Play icon
 - Show in Finder: Finder icon
 - Copy: Clipboard icon

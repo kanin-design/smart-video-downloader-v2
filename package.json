@@ -52,13 +52,6 @@
       "subtitle": "Smart Video Downloader",
       "description": "Instantly download the active browser tab video with a global hotkey",
       "mode": "no-view"
-    },
-    {
-      "name": "cookie-settings",
-      "title": "Cookie Settings",
-      "subtitle": "Smart Video Downloader",
-      "description": "Manage browser cookies for age-restricted or protected content",
-      "mode": "view"
     }
   ],
   "preferences": [
@@ -177,6 +170,60 @@
       "type": "textfield",
       "default": "/opt/homebrew/bin/brew",
       "required": false
+    },
+    {
+      "name": "cookieBrowser",
+      "title": "Cookies From",
+      "description": "When a site needs you signed in, that site's cookies are read from this browser for the download.",
+      "type": "dropdown",
+      "default": "default",
+      "required": false,
+      "data": [
+        {
+          "title": "Default Browser",
+          "value": "default"
+        },
+        {
+          "title": "Chrome",
+          "value": "Chrome"
+        },
+        {
+          "title": "Brave",
+          "value": "Brave"
+        },
+        {
+          "title": "Edge",
+          "value": "Edge"
+        },
+        {
+          "title": "Chromium",
+          "value": "Chromium"
+        },
+        {
+          "title": "Opera",
+          "value": "Opera"
+        },
+        {
+          "title": "Vivaldi",
+          "value": "Vivaldi"
+        },
+        {
+          "title": "Whale",
+          "value": "Whale"
+        },
+        {
+          "title": "Firefox",
+          "value": "Firefox"
+        },
+        {
+          "title": "Safari",
+          "value": "Safari"
+        },
+        {
+          "title": "Off",
+          "value": "off"
+        }
+      ]
     }
   ]
 }

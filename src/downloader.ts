@@ -1,8 +1,28 @@
-import { getPreferenceValues, LocalStorage } from "@raycast/api";
+import { getPreferenceValues, showToast, Toast } from "@raycast/api";
 import { execa } from "execa";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "fs";
+import { existsSync, mkdirSync, readFileSync } from "fs";
 import { spawn } from "child_process";
 import * as path from "path";
+import { cookieSitesFor } from "./cookie-filter.js";
+import {
+  type CookieFailure,
+  isSignInError,
+  SIGN_IN_ERROR_PATTERN,
+  siteLabel,
+  stillBlockedFailure,
+} from "./cookie-errors.js";
+import {
+  cookieBrowser,
+  cookieRunPath,
+  readSiteCookies,
+  forgetCookies,
+  rememberCookies,
+  rememberedCookies,
+  removeRunCookies,
+  type SiteCookies,
+  useReaderFor,
+  writeRunCookies,
+} from "./cookies.js";
 import type {
   ExtensionPreferences,
   JobRecord,
@@ -11,17 +31,15 @@ import type {
 } from "./types.js";
 import {
   computeProgress,
-  cookieFileExists,
   findExecutable,
-  getCookieFile,
   getEnv,
   getExpectedStreams,
   getFormatLabel,
   getLogDir,
   getResolutionLabel,
-  isCookieError,
   isProcessRunning,
   killProcessByLogFile,
+  newRunId,
   resolveDownloadPath,
   sanitizeTitle,
   shq,
@@ -42,53 +60,164 @@ import {
   updateProgress,
 } from "./store.js";
 
+// ── Sign-in ──────────────────────────────────────────────────────────────────
+
+// Every yt-dlp run starts without cookies. Only when the site asks the user to
+// sign in are that site's cookies read from the browser (Touch ID with the
+// cookie reader app), and the run is tried once more with them.
+
+type FetchState = {
+  cancelled: boolean;
+  proc: { kill: () => void } | null;
+};
+
+type FetchOutcome =
+  | { ok: true; stdout: string }
+  | { ok: false; message: string; signIn: CookieFailure | null };
+
+async function runFetch(
+  ytdlp: string,
+  args: string[],
+  state: FetchState,
+): Promise<{ exitCode: number; output: string; stdout: string }> {
+  const proc = execa(ytdlp, args, { env: getEnv(), reject: false });
+  state.proc = proc;
+  const result = await proc;
+  return {
+    exitCode: result.exitCode ?? 1,
+    output: result.stderr || result.stdout || "Unknown error",
+    stdout: result.stdout,
+  };
+}
+
+async function readCookiesWithToast(url: string): Promise<SiteCookies> {
+  const { browser } = cookieBrowser();
+  const toast = browser
+    ? await showToast({
+        style: Toast.Style.Animated,
+        title: `Reading ${browser} cookies for ${siteLabel(cookieSitesFor(url))}…`,
+      })
+    : null;
+  try {
+    return await readSiteCookies(url);
+  } finally {
+    await toast?.hide();
+  }
+}
+
+/**
+ * Runs yt-dlp for a URL, adding the site's sign-in cookies only if the site
+ * asks for them. Returns null when cancelled.
+ */
+async function fetchWithSignIn(
+  url: string,
+  makeArgs: (cookies: string | null) => string[],
+  state: FetchState,
+): Promise<FetchOutcome | null> {
+  const ytdlp = findExecutable("yt-dlp");
+  if (!ytdlp) {
+    return { ok: false, message: "yt-dlp is not installed", signIn: null };
+  }
+
+  // Cookies read for this URL in the last few minutes (say, before Try Again)
+  // are used from the start.
+  const earlier = rememberedCookies(url);
+  let cookieFile = earlier ? writeRunCookies(newRunId("fetch"), earlier) : null;
+  try {
+    let run = await runFetch(ytdlp, makeArgs(cookieFile), state);
+    if (state.cancelled) return null;
+    if (run.exitCode === 0) return { ok: true, stdout: run.stdout };
+    if (!isSignInError(run.output)) {
+      return { ok: false, message: run.output, signIn: null };
+    }
+
+    // Cookies from earlier that no longer work are dropped, then read fresh.
+    if (earlier) forgetCookies(url);
+    removeRunCookies(cookieFile);
+    cookieFile = null;
+    const read = await readCookiesWithToast(url);
+    if (state.cancelled) return null;
+    if (!read.ok) {
+      return { ok: false, message: run.output, signIn: read.failure };
+    }
+
+    cookieFile = writeRunCookies(newRunId("fetch"), read.text);
+    run = await runFetch(ytdlp, makeArgs(cookieFile), state);
+    if (state.cancelled) return null;
+    if (run.exitCode === 0) {
+      rememberCookies(url, read.text);
+      return { ok: true, stdout: run.stdout };
+    }
+    return {
+      ok: false,
+      message: run.output,
+      signIn: isSignInError(run.output)
+        ? stillBlockedFailure(read.browser, read.sites, run.output)
+        : null,
+    };
+  } finally {
+    removeRunCookies(cookieFile);
+  }
+}
+
+function isCancelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("killed") || msg.includes("cancel");
+}
+
 // ── Metadata fetch ───────────────────────────────────────────────────────────
 
-function buildMetadataArgs(url: string, prefs: ExtensionPreferences): string[] {
+function buildMetadataArgs(
+  url: string,
+  prefs: ExtensionPreferences,
+  cookies: string | null,
+): string[] {
   const args: string[] = [];
   if (prefs.forceIpv4) args.push("--force-ipv4");
-  if (cookieFileExists()) args.push("--cookies", getCookieFile());
+  if (cookies) args.push("--cookies", cookies);
   args.push("--no-playlist", "--dump-json", "--format-sort=res,ext,tbr", url);
   return args;
 }
 
 export type CancelFetch = { cancel: () => void };
 
+/** `signIn` is set when the site needs sign-in and the cookies didn't help. */
+export type FetchErrorHandler = (
+  err: string,
+  signIn: CookieFailure | null,
+) => void;
+
 export function startMetadataFetch(
   url: string,
   prefs: ExtensionPreferences,
   onSuccess: (meta: VideoMetadata) => void,
-  onError: (err: string, isCookie: boolean) => void,
+  onError: FetchErrorHandler,
 ): CancelFetch {
-  const ytdlp = findExecutable("yt-dlp");
-  const args = buildMetadataArgs(url, prefs);
-  let cancelled = false;
-
-  const proc = execa(ytdlp, args, { env: getEnv(), reject: false });
+  const state: FetchState = { cancelled: false, proc: null };
 
   (async () => {
     try {
-      const result = await proc;
-      if (cancelled) return;
-      if ((result.exitCode ?? 1) !== 0) {
-        const msg = result.stderr || result.stdout || "Unknown error";
-        onError(msg, isCookieError(msg));
+      const outcome = await fetchWithSignIn(
+        url,
+        (cookies) => buildMetadataArgs(url, prefs, cookies),
+        state,
+      );
+      if (!outcome || state.cancelled) return;
+      if (!outcome.ok) {
+        onError(outcome.message, outcome.signIn);
         return;
       }
-      const meta = JSON.parse(result.stdout) as VideoMetadata;
-      onSuccess(meta);
+      onSuccess(JSON.parse(outcome.stdout) as VideoMetadata);
     } catch (err: unknown) {
-      if (cancelled) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("killed") || msg.includes("cancel")) return;
-      onError(msg, isCookieError(msg));
+      if (state.cancelled || isCancelError(err)) return;
+      onError(err instanceof Error ? err.message : String(err), null);
     }
   })();
 
   return {
     cancel: () => {
-      cancelled = true;
-      proc.kill();
+      state.cancelled = true;
+      state.proc?.kill();
     },
   };
 }
@@ -99,34 +228,33 @@ export function startPlaylistFetch(
   url: string,
   prefs: ExtensionPreferences,
   onSuccess: (meta: PlaylistMetadata) => void,
-  onError: (err: string) => void,
+  onError: FetchErrorHandler,
 ): CancelFetch {
-  const ytdlp = findExecutable("yt-dlp");
-  if (!ytdlp) {
-    onError("yt-dlp is not installed");
-    return { cancel: () => {} };
-  }
-
-  const args: string[] = [];
-  if (prefs.forceIpv4) args.push("--force-ipv4");
-  if (cookieFileExists()) args.push("--cookies", getCookieFile());
-  // --flat-playlist skips per-video requests; -J returns a single JSON object.
-  args.push("--flat-playlist", "-J", url);
-
-  let cancelled = false;
-  const proc = execa(ytdlp, args, { env: getEnv(), reject: false });
+  const state: FetchState = { cancelled: false, proc: null };
 
   (async () => {
     try {
-      const result = await proc;
-      if (cancelled) return;
-      if ((result.exitCode ?? 1) !== 0) {
+      const outcome = await fetchWithSignIn(
+        url,
+        (cookies) => {
+          const args: string[] = [];
+          if (prefs.forceIpv4) args.push("--force-ipv4");
+          if (cookies) args.push("--cookies", cookies);
+          // --flat-playlist skips per-video requests; -J returns one JSON object.
+          args.push("--flat-playlist", "-J", url);
+          return args;
+        },
+        state,
+      );
+      if (!outcome || state.cancelled) return;
+      if (!outcome.ok) {
         onError(
-          result.stderr || result.stdout || "Could not fetch playlist info",
+          outcome.message || "Could not fetch playlist info",
+          outcome.signIn,
         );
         return;
       }
-      const data = JSON.parse(result.stdout) as {
+      const data = JSON.parse(outcome.stdout) as {
         id?: string;
         title?: string;
         playlist_count?: number;
@@ -142,17 +270,15 @@ export function startPlaylistFetch(
         thumbnail: data.entries?.[0]?.thumbnail ?? data.thumbnail,
       });
     } catch (err: unknown) {
-      if (cancelled) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("killed") || msg.includes("cancel")) return;
-      onError(msg);
+      if (state.cancelled || isCancelError(err)) return;
+      onError(err instanceof Error ? err.message : String(err), null);
     }
   })();
 
   return {
     cancel: () => {
-      cancelled = true;
-      proc.kill();
+      state.cancelled = true;
+      state.proc?.kill();
     },
   };
 }
@@ -235,7 +361,11 @@ function buildOutputPath(
   return path.join(dir, `${fillTemplate(fullTemplate, vars)}.${ext}`);
 }
 
-function buildYtdlpArgs(job: JobRecord, prefs: ExtensionPreferences): string[] {
+function buildYtdlpArgs(
+  job: JobRecord,
+  prefs: ExtensionPreferences,
+  cookieArgs: string[],
+): string[] {
   const ytdlp = findExecutable("yt-dlp");
   const ffmpeg = findExecutable("ffmpeg");
   if (!ytdlp)
@@ -266,7 +396,7 @@ function buildYtdlpArgs(job: JobRecord, prefs: ExtensionPreferences): string[] {
   ];
 
   if (prefs.forceIpv4) base.push("--force-ipv4");
-  if (cookieFileExists()) base.push("--cookies", getCookieFile());
+  base.push(...cookieArgs);
   if (!job.playlistMode) base.push("--no-playlist");
   base.push("-o", outputPath);
 
@@ -325,11 +455,79 @@ const NOTIF_TITLE_STRIP_RE =
   /[\\"'\u201c\u201d\x00-\x1f\x7f\u0085\u2028\u2029]/g;
 /* eslint-enable no-control-regex */
 
+// The reader gives up on Touch ID after 110 s and always writes a status.
+const READER_WAIT_SECONDS = 130;
+
+// If the first attempt fails because the site wants the user signed in, the
+// shell reads the site's cookies and tries once more. It runs in the shell, not
+// here, because a download outlives Raycast and Quick Download has no view.
+function buildSignInRetry(
+  job: JobRecord,
+  prefs: ExtensionPreferences,
+): string[] {
+  const sites = cookieSitesFor(job.url);
+  const { browser } = cookieBrowser();
+  if (!browser || sites.length === 0) return [];
+  const log = shq(job.logFile);
+  const lines = [
+    `if [ $_code -ne 0 ] && grep '^ERROR' ${log} | tail -n 3 | grep -qiE ${shq(SIGN_IN_ERROR_PATTERN)}; then`,
+    `  echo ${shq(`[cookies] Reading ${browser} cookies for ${siteLabel(sites)}`)} >> ${log}`,
+  ];
+  const reader = useReaderFor(browser);
+  if (reader) {
+    const base = cookieRunPath(`dl-${job.id}`);
+    const out = shq(`${base}.txt`);
+    const status = shq(`${base}.status.json`);
+    const retry = buildYtdlpArgs(job, prefs, ["--cookies", `${base}.txt`]);
+    lines.push(
+      `  rm -f ${out} ${status}`,
+      `  /usr/bin/open -W -n -g -a ${shq(reader)} --args --browser ${shq(browser.toLowerCase())} --sites ${shq(sites.join(","))} --out ${out} --status ${status} >> ${log} 2>&1`,
+      // `open -W` can return before the app is done (or never block, if it
+      // quits at once); the reader always ends by writing its status.
+      `  _waited=0; while [ ! -s ${status} ] && [ $_waited -lt ${READER_WAIT_SECONDS} ]; do sleep 1; _waited=$((_waited+1)); done`,
+      `  if grep -qE '"ok" *: *true' ${status} 2>/dev/null; then`,
+      `    ${retry.map(shq).join(" ")} >> ${log} 2>&1`,
+      `    _code=$?`,
+      `  else`,
+      `    echo "[cookies] $(cat ${status} 2>/dev/null || echo 'no result')" >> ${log}`,
+      `  fi`,
+      `  rm -f ${out} ${status}`,
+    );
+  } else {
+    // yt-dlp reads the browser itself and keeps the cookies in memory: no
+    // file is written.
+    const retry = buildYtdlpArgs(job, prefs, [
+      "--cookies-from-browser",
+      browser.toLowerCase(),
+    ]);
+    lines.push(`  ${retry.map(shq).join(" ")} >> ${log} 2>&1`, `  _code=$?`);
+  }
+  lines.push("fi");
+  return lines;
+}
+
 function buildShellCommand(
   job: JobRecord,
   prefs: ExtensionPreferences,
 ): string {
-  const args = buildYtdlpArgs(job, prefs);
+  // Cookies read while loading this video are used from the start. The shell
+  // deletes their file once yt-dlp exits, since this process may be gone. If
+  // the site still asks for sign-in, the retry reads fresh ones.
+  const earlier = rememberedCookies(job.url);
+  const cookieFile = earlier ? writeRunCookies(`dl-${job.id}`, earlier) : null;
+  let args: string[];
+  let retry: string[];
+  try {
+    args = buildYtdlpArgs(
+      job,
+      prefs,
+      cookieFile ? ["--cookies", cookieFile] : [],
+    );
+    retry = buildSignInRetry(job, prefs);
+  } catch (err) {
+    removeRunCookies(cookieFile);
+    throw err;
+  }
   const quotedArgs = args.map(shq).join(" ");
   const logFile = shq(job.logFile);
   const notifTitle = job.title.replace(NOTIF_TITLE_STRIP_RE, "").slice(0, 100);
@@ -338,6 +536,8 @@ function buildShellCommand(
   return [
     `${quotedArgs} >> ${logFile} 2>&1`,
     `_code=$?`,
+    cookieFile ? `rm -f ${shq(cookieFile)}` : ":",
+    ...retry,
     `echo "YTDLP_EXIT:$_code" >> ${logFile}`,
     `if [ $_code -eq 0 ]; then`,
     `  osascript -e 'display notification "${notifTitle}" with title "Download complete"' 2>/dev/null || true`,
@@ -629,74 +829,6 @@ export async function resumeDownloads(): Promise<void> {
   }
 
   setJobs(updated);
-}
-
-// ── Cookie extraction ─────────────────────────────────────────────────────────
-
-// Module-level mutex prevents two concurrent extractions from racing on the
-// shared cookie file (rapid ⌘⇧K presses, or two commands extracting at once).
-let extractCookiesPromise: Promise<boolean> | null = null;
-
-export function extractCookies(browser: string): Promise<boolean> {
-  if (extractCookiesPromise) return extractCookiesPromise;
-  extractCookiesPromise = (async () => {
-    try {
-      return await doExtractCookies(browser);
-    } finally {
-      extractCookiesPromise = null;
-    }
-  })();
-  return extractCookiesPromise;
-}
-
-async function doExtractCookies(browser: string): Promise<boolean> {
-  const ytdlp = findExecutable("yt-dlp");
-  const cookiePath = getCookieFile();
-
-  // Remove any existing cookie file so a failed extraction cannot return a false
-  // positive by finding the old file still on disk.
-  try {
-    if (existsSync(cookiePath)) unlinkSync(cookiePath);
-  } catch {
-    // ignore — if we can't delete the old file, the size check below still catches staleness
-  }
-
-  try {
-    await execa(
-      ytdlp,
-      [
-        "--cookies-from-browser",
-        browser.toLowerCase(),
-        "--cookies",
-        cookiePath,
-      ],
-      { env: getEnv(), reject: false },
-    );
-
-    if (existsSync(cookiePath) && statSync(cookiePath).size > 100) return true;
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-// ── Cookie storage ────────────────────────────────────────────────────────────
-
-const LAST_BROWSER_KEY = "last-cookie-browser";
-export const LAST_EXTRACTED_AT_KEY = "last-cookie-extracted-at";
-
-export async function getLastBrowser(): Promise<string | null> {
-  return (await LocalStorage.getItem<string>(LAST_BROWSER_KEY)) ?? null;
-}
-
-export async function saveLastBrowser(browser: string): Promise<void> {
-  await LocalStorage.setItem(LAST_BROWSER_KEY, browser);
-  await LocalStorage.setItem(LAST_EXTRACTED_AT_KEY, Date.now());
-}
-
-export async function clearCookieStorage(): Promise<void> {
-  await LocalStorage.removeItem(LAST_BROWSER_KEY);
-  await LocalStorage.removeItem(LAST_EXTRACTED_AT_KEY);
 }
 
 // ── Create / start a download ─────────────────────────────────────────────────

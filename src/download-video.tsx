@@ -8,11 +8,11 @@ import {
   showHUD,
   showToast,
   Toast,
-  useNavigation,
 } from "@raycast/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getActiveTabUrl } from "./active-url.js";
-import { CookieSection } from "./components/CookieSection.js";
+import { SignInActions } from "./components/SignInActions.js";
+import type { CookieFailure } from "./cookie-errors.js";
 import {
   startMetadataFetch,
   startDownload,
@@ -44,13 +44,12 @@ import {
   truncateTitle,
   urlHasPlaylist,
 } from "./utils.js";
-import CookieSettings from "./cookie-settings.js";
 
 type VideoState =
   | { type: "init" }
   | { type: "loading"; url: string }
   | { type: "noVideo" }
-  | { type: "cookieError" }
+  | { type: "signIn"; failure: CookieFailure }
   | { type: "error"; message: string }
   | {
       type: "loaded";
@@ -153,7 +152,6 @@ function buildRibbonThumbnail(imgUri: string, w: number, h: number): string {
 
 export default function DownloadVideo() {
   const prefs = getPreferenceValues<ExtensionPreferences>();
-  const { push } = useNavigation();
 
   const [videoState, setVideoState] = useState<VideoState>({ type: "init" });
   const [url, setUrl] = useState<string | null>(null);
@@ -187,7 +185,7 @@ export default function DownloadVideo() {
     start();
   }, []);
 
-  // Fetch metadata whenever we have a URL (or cookies are re-extracted)
+  // Fetch metadata whenever we have a URL (or on Try Again)
   useEffect(() => {
     if (!url) return;
 
@@ -214,9 +212,11 @@ export default function DownloadVideo() {
           audioFormat,
         });
       },
-      (msg, isCookie) => {
+      (msg, signIn) => {
         setVideoState(
-          isCookie ? { type: "cookieError" } : { type: "error", message: msg },
+          signIn
+            ? { type: "signIn", failure: signIn }
+            : { type: "error", message: msg },
         );
       },
     );
@@ -256,14 +256,7 @@ export default function DownloadVideo() {
     };
   }, [loadedUrl, loadedThumbnailUrl]);
 
-  const onCookiesExtracted = useCallback(
-    () => setRefetchCount((c) => c + 1),
-    [],
-  );
-
-  function pushCookieSettings() {
-    push(<CookieSettings onSuccess={onCookiesExtracted} />);
-  }
+  const retryFetch = useCallback(() => setRefetchCount((c) => c + 1), []);
 
   async function doDownload(
     format: JobRecord["format"],
@@ -305,8 +298,8 @@ export default function DownloadVideo() {
     markdown = `# No Video Found\n\n*Open a video in your browser, then run this command.*`;
   } else if (videoState.type === "loading") {
     markdown = `# Loading…\n\n*Fetching video metadata…*`;
-  } else if (videoState.type === "cookieError") {
-    markdown = `# Cookies Required\n\n*Open the Actions menu to set up cookies for this site.*`;
+  } else if (videoState.type === "signIn") {
+    markdown = `# ${videoState.failure.title}\n\n*${videoState.failure.message}*`;
   } else if (videoState.type === "error") {
     markdown = `# Could not load video\n\n*${videoState.message.replace(/\n/g, "  \n")}*`;
   } else if (videoState.type === "loaded") {
@@ -327,16 +320,16 @@ export default function DownloadVideo() {
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
-  const cookieSection = (
-    <CookieSection
-      onCookiesExtracted={onCookiesExtracted}
-      pushCookieSettings={pushCookieSettings}
-    />
-  );
-
   function buildActions(): React.ReactNode {
+    if (videoState.type === "signIn") {
+      return (
+        <ActionPanel>
+          <SignInActions failure={videoState.failure} onRetry={retryFetch} />
+        </ActionPanel>
+      );
+    }
     if (videoState.type !== "loaded") {
-      return <ActionPanel>{cookieSection}</ActionPanel>;
+      return null;
     }
 
     const {
@@ -401,7 +394,6 @@ export default function DownloadVideo() {
             ))}
           </ActionPanel.Section>
         )}
-        {cookieSection}
       </ActionPanel>
     );
   }

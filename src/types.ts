@@ -7,6 +7,18 @@ export interface ExtensionPreferences {
   prefixUploaderInFilename: boolean;
   includeIdInFilename: boolean;
   homebrewPath: string;
+  cookieBrowser?:
+    | "default"
+    | "off"
+    | "Chrome"
+    | "Brave"
+    | "Edge"
+    | "Chromium"
+    | "Opera"
+    | "Vivaldi"
+    | "Whale"
+    | "Firefox"
+    | "Safari";
 }
 
 export type DownloadFormat =
