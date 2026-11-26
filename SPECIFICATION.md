@@ -124,7 +124,7 @@ Actions on the video item:
 After download starts, clear the search text but keep the window open.
 
 **Metadata fetch failed — the site needs sign-in, and reading cookies didn't help:**
-An empty state is shown (lock icon) with the failure's title and message from `src/cookie-errors.ts`, for example "Touch ID cancelled", "Not signed in to youtube.com", "macOS blocked access to Chrome" or "youtube.com refused your Chrome sign-in". **Actions:** Sign-In Actions. When downloads already fill the list (hiding the empty state), the same failure is also shown as a failure toast with a Try Again action.
+An empty state is shown (lock icon) with the failure's title and message from `src/cookie-errors.ts`, for example "Keychain access denied", "Not signed in to youtube.com", "macOS blocked access to Chrome" or "youtube.com refused your Chrome sign-in". **Actions:** Sign-In Actions. When downloads already fill the list (hiding the empty state), the same failure is also shown as a failure toast with a Try Again action.
 
 **Metadata fetch failed — other error:**
 An empty state is shown:
@@ -368,7 +368,7 @@ Some videos need the user signed in: age-restricted, members-only and private vi
 
 Every yt-dlp run (metadata, playlist, download) starts without cookies. Only when it fails with a sign-in error (Section 4, "Sign-in error detection") are the site's cookies read, and the run is tried once more with them. If the retry fails with a sign-in error too, the failure is "{site} refused your {browser} sign-in".
 
-- **Metadata and playlist fetches** (Download Manager, Download Video) read the cookies in Raycast, with an animated toast "Reading {browser} cookies for {site}…". The cookies are then kept in that command's memory for 15 minutes, keyed by URL, so downloading the same URL uses them from the start: one Touch ID covers loading and downloading a video.
+- **Metadata and playlist fetches** (Download Manager, Download Video) read the cookies in Raycast, with an animated toast "Reading {browser} cookies for {site}…". The cookies are then kept in that command's memory for 15 minutes, keyed by URL, so downloading the same URL uses them from the start: one read covers loading and downloading a video.
 - **Downloads** retry in the detached shell script, because the download outlives Raycast and Quick Download has no view. This covers downloads that start without cookies (Quick Download, a download resumed after Raycast restarted, a site that only asks at download time) and downloads whose cookies from the last 15 minutes no longer work. The shell checks the last three `ERROR` lines of the job's log with `grep -iE` and the same pattern, logs `[cookies] Reading {browser} cookies for {site}`, reads the cookies, and runs yt-dlp once more. If reading fails, the reader's status JSON is logged and the download fails.
 
 ### Which site
@@ -381,8 +381,10 @@ The **Cookies From** preference: Default Browser (the default), a specific brows
 
 ### How cookies are read
 
-- **Chromium browsers, with the Smart Video Downloader Cookies app installed** in `~/Applications` or `/Applications` (`helper/`, see `helper/README.md`): `open -W -n -g -a <app> --args --browser <b> --sites <comma list> --out <file> --status <status.json>`. The app holds Full Disk Access and the Keychain permission itself, asks for Touch ID naming the browser and site, queries only that site's rows, and writes an owner-only Netscape file plus a status JSON. `open -W` can return before the app quits, so the caller then waits for the status file (up to 2 minutes in Raycast, 130 s in the shell). The app refuses `*` and anything but up to four plain domains. Raycast needs no Full Disk Access.
-- **Otherwise** (Firefox, Safari, or no app): yt-dlp reads the browser. In Raycast: `yt-dlp --cookies-from-browser {browser} --cookies {file}` with no URL (the non-zero exit is expected), then the file is filtered to the site. In the shell retry: yt-dlp runs with `--cookies-from-browser {browser}` directly, so the cookies stay in its memory and no file is written. For protected browsers this needs Raycast to have Full Disk Access.
+- **Chromium browsers** (Chrome, Brave, Edge, Chromium, Opera, Vivaldi, Whale): the cookie reader `assets/read-cookies.cjs`, run with Raycast's own Node: `{process.execPath} --no-warnings {assetsPath}/read-cookies.cjs --browser <b> --sites <comma list> --out <file>`, in Raycast and in the shell retry alike. It checks the browser's folder first ("blocked" before any prompt), copies the newest `Cookies` database (as yt-dlp picks it) to an owner-only temp folder, queries only rows whose `host_key` is the site, `.site` or a subdomain, and deletes the copy. Only if a row is encrypted does it read the "<Browser> Safe Storage" key with `/usr/bin/security` (110 s limit for the Keychain prompt), then decrypts (PBKDF2-SHA1 "saltysalt" × 1003, AES-128-CBC, the 32-byte host hash dropped from database version 24), writes an owner-only Netscape file and prints one JSON status line `{ok, kind, message, count, failed}`. It refuses `*` and anything but up to four plain domains. yt-dlp never sees the browser.
+- **Firefox and Safari**: yt-dlp reads the browser, and it has no filter: it loads every cookie. In Raycast: `yt-dlp --cookies-from-browser {browser} --cookies {file}` with no URL (the non-zero exit is expected), then the file is filtered to the site. In the shell retry: yt-dlp runs with `--cookies-from-browser {browser}` directly, so the cookies stay in its memory and no file is written.
+
+Both run as children of Raycast, so reading a protected browser needs Raycast to have Full Disk Access.
 
 ### Files
 
@@ -390,7 +392,7 @@ Cookie files live in `{supportPath}/cookie-runs/` (0700), are written owner-only
 
 ### Failures
 
-From `src/cookie-errors.ts`, each with a title and message: macOS blocked access to the browser (with Open Full Disk Access; yt-dlp reports this as a missing database, so the folder is checked), Keychain access denied, browser not found, not signed in to {site}, Touch ID cancelled, Touch ID not answered (2-minute timeout), no browser chosen, and "{site} refused your {browser} sign-in".
+From `src/cookie-errors.ts`, each with a title and message: macOS blocked access to the browser (with Open Full Disk Access; yt-dlp reports this as a missing database, so the folder is checked), Keychain access denied, browser not found, Keychain prompt not answered (110 s), could not decrypt, not signed in to {site}, no browser chosen, and "{site} refused your {browser} sign-in".
 
 ---
 

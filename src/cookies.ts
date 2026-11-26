@@ -10,7 +10,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "fs";
-import * as os from "os";
 import * as path from "path";
 import { cookieSitesFor, filterCookies } from "./cookie-filter.js";
 import {
@@ -19,7 +18,6 @@ import {
   isChromiumBrowser,
   noBrowserFailure,
   notSignedInFailure,
-  READER_APP_NAME,
   readerFailure,
   type ReaderStatus,
   timeoutFailure,
@@ -76,39 +74,35 @@ export function cookieBrowser(): { browser: string | null; off: boolean } {
   return { browser: choice, off: false };
 }
 
-// ── The cookie reader app ─────────────────────────────────────────────────────
+// ── The cookie reader ─────────────────────────────────────────────────────────
 
-// existsSync can't see system paths from Raycast's sandbox, so the app is
-// looked for through the shell, as executables are.
-function isExecutable(file: string): boolean {
-  try {
-    execFileSync("/bin/sh", ["-c", 'test -x "$1"', "sh", file], {
-      stdio: "ignore",
-      timeout: 5000,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
+// assets/read-cookies.cjs reads a Chromium browser's database itself and
+// decrypts only the site's rows, where yt-dlp would decrypt every cookie in the
+// browser. It runs under Raycast's own Node as a child of Raycast, so it has
+// Raycast's Full Disk Access; a download's shell runs it the same way.
 
-/** Path to the installed cookie reader app, or null. */
-function readerAppPath(): string | null {
-  for (const dir of [
-    path.join(os.homedir(), "Applications"),
-    "/Applications",
-  ]) {
-    const app = path.join(dir, `${READER_APP_NAME}.app`);
-    if (isExecutable(path.join(app, "Contents", "MacOS", "CookieReader"))) {
-      return app;
-    }
-  }
-  return null;
-}
-
-/** The reader reads Chromium browsers; yt-dlp reads the rest. */
-export function useReaderFor(browser: string): string | null {
-  return isChromiumBrowser(browser) ? readerAppPath() : null;
+/**
+ * The command that reads a site's cookies from a Chromium browser into
+ * `outPath`, printing one JSON status line; null for other browsers, which
+ * yt-dlp reads.
+ */
+export function cookieReaderCommand(
+  browser: string,
+  sites: string[],
+  outPath: string,
+): string[] | null {
+  if (!isChromiumBrowser(browser)) return null;
+  return [
+    process.execPath,
+    "--no-warnings",
+    path.join(environment.assetsPath, "read-cookies.cjs"),
+    "--browser",
+    browser.toLowerCase(),
+    "--sites",
+    sites.join(","),
+    "--out",
+    outPath,
+  ];
 }
 
 // ── Per-run cookie files ──────────────────────────────────────────────────────
@@ -162,7 +156,7 @@ export function removeRunCookies(file: string | null): void {
 // ── Cookies read for a URL, kept in memory ────────────────────────────────────
 
 // Cookies read while loading a video are used again when it is downloaded, so
-// one Touch ID covers both. Kept in this process's memory only.
+// one read covers both. Kept in this process's memory only.
 const REMEMBER_MS = 15 * 60 * 1000;
 const remembered = new Map<string, { text: string; at: number }>();
 
@@ -215,66 +209,33 @@ function removeQuietly(file: string): void {
   }
 }
 
-// The reader app holds Full Disk Access and the Keychain permission itself,
-// asks for Touch ID, and decrypts only the sites' rows. It is started with
-// `open` so macOS treats it as its own app rather than as part of Raycast;
-// `open -W` waits for it but not for its exit code, so the result comes back
-// through a status file.
 async function readWithReader(
-  app: string,
+  command: string[],
   browser: string,
   sites: string[],
-  outPath: string,
 ): Promise<CookieFailure | null> {
-  const statusPath = `${outPath}.status.json`;
-  removeQuietly(statusPath);
-  const started = Date.now();
+  const [node, ...args] = command;
+  let status: ReaderStatus | null = null;
   let output = "";
   let timedOut = false;
   let exitCode: number | undefined;
   try {
-    const result = await execa(
-      "/usr/bin/open",
-      [
-        "-W",
-        "-n",
-        "-g",
-        "-a",
-        app,
-        "--args",
-        "--browser",
-        browser.toLowerCase(),
-        "--sites",
-        sites.join(","),
-        "--out",
-        outPath,
-        "--status",
-        statusPath,
-      ],
-      { env: getEnv(), reject: false, all: true, timeout: READ_TIMEOUT_MS },
-    );
-    output = result.all ?? "";
+    const result = await execa(node, args, {
+      env: getEnv(),
+      reject: false,
+      // The reader ends a Keychain prompt left open at 110 s; this is a backstop.
+      timeout: READ_TIMEOUT_MS,
+    });
+    output = result.stderr ?? "";
     timedOut = result.timedOut;
     exitCode = result.exitCode;
+    const line = (result.stdout ?? "").trim().split("\n").at(-1) ?? "";
+    status = line ? (JSON.parse(line) as ReaderStatus) : null;
   } catch (err) {
     output = err instanceof Error ? err.message : String(err);
   }
-
-  // `open -W` can return before the app is done (or never block, if it quits
-  // at once); the reader always ends by writing its status.
-  const deadline = started + READ_TIMEOUT_MS;
-  while (!existsSync(statusPath) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  let status: ReaderStatus | null = null;
-  try {
-    status = JSON.parse(readFileSync(statusPath, "utf-8")) as ReaderStatus;
-  } catch {
-    status = null;
-  }
-  removeQuietly(statusPath);
   writeReadLog(
-    `${browser} ${sites.join(",")} via ${READER_APP_NAME}`,
+    `${browser} ${sites.join(",")}`,
     exitCode,
     timedOut,
     `${JSON.stringify(status)}\n${output}`,
@@ -283,9 +244,9 @@ async function readWithReader(
   return readerFailure(browser, sites, status);
 }
 
-// yt-dlp reads the browser itself and exports every cookie; the caller keeps
-// only the site's. It runs as part of Raycast, so for protected browsers it
-// needs Raycast to have Full Disk Access.
+// Firefox and Safari: yt-dlp reads the browser itself and exports every
+// cookie; the caller keeps only the site's. It runs as part of Raycast, so for
+// protected browsers it needs Raycast to have Full Disk Access.
 async function readWithYtdlp(
   browser: string,
   sites: string[],
@@ -341,7 +302,7 @@ export type SiteCookies =
   | { ok: false; failure: CookieFailure };
 
 // One read at a time per browser and site, so two views asking at once share
-// one Touch ID prompt.
+// one Keychain prompt.
 const readsInFlight = new Map<string, Promise<SiteCookies>>();
 
 /** Reads the sign-in cookies a URL's site needs from the chosen browser. */
@@ -375,8 +336,8 @@ async function doReadSiteCookies(
   let outPath: string;
   try {
     outPath = `${cookieRunPath(newRunId("read"))}.txt`;
-    // Owner-only from the start. yt-dlp truncates an existing file when it
-    // writes, which keeps this mode; the reader writes its own owner-only file.
+    // Owner-only from the start. yt-dlp and the reader truncate an existing
+    // file when they write, which keeps this mode.
     writeFileSync(outPath, "", { mode: 0o600 });
   } catch (err) {
     return {
@@ -390,9 +351,9 @@ async function doReadSiteCookies(
   }
 
   try {
-    const reader = useReaderFor(browser);
+    const reader = cookieReaderCommand(browser, sites, outPath);
     const failure = reader
-      ? await readWithReader(reader, browser, sites, outPath)
+      ? await readWithReader(reader, browser, sites)
       : await readWithYtdlp(browser, sites, outPath);
     if (failure) return { ok: false, failure };
 

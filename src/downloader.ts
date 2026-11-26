@@ -13,6 +13,7 @@ import {
 } from "./cookie-errors.js";
 import {
   cookieBrowser,
+  cookieReaderCommand,
   cookieRunPath,
   readSiteCookies,
   forgetCookies,
@@ -20,7 +21,6 @@ import {
   rememberedCookies,
   removeRunCookies,
   type SiteCookies,
-  useReaderFor,
   writeRunCookies,
 } from "./cookies.js";
 import type {
@@ -63,8 +63,8 @@ import {
 // ── Sign-in ──────────────────────────────────────────────────────────────────
 
 // Every yt-dlp run starts without cookies. Only when the site asks the user to
-// sign in are that site's cookies read from the browser (Touch ID with the
-// cookie reader app), and the run is tried once more with them.
+// sign in are that site's cookies read from the browser, and the run is tried
+// once more with them.
 
 type FetchState = {
   cancelled: boolean;
@@ -455,9 +455,6 @@ const NOTIF_TITLE_STRIP_RE =
   /[\\"'\u201c\u201d\x00-\x1f\x7f\u0085\u2028\u2029]/g;
 /* eslint-enable no-control-regex */
 
-// The reader gives up on Touch ID after 110 s and always writes a status.
-const READER_WAIT_SECONDS = 130;
-
 // If the first attempt fails because the site wants the user signed in, the
 // shell reads the site's cookies and tries once more. It runs in the shell, not
 // here, because a download outlives Raycast and Quick Download has no view.
@@ -473,29 +470,26 @@ function buildSignInRetry(
     `if [ $_code -ne 0 ] && grep '^ERROR' ${log} | tail -n 3 | grep -qiE ${shq(SIGN_IN_ERROR_PATTERN)}; then`,
     `  echo ${shq(`[cookies] Reading ${browser} cookies for ${siteLabel(sites)}`)} >> ${log}`,
   ];
-  const reader = useReaderFor(browser);
+  const base = cookieRunPath(`dl-${job.id}`);
+  const reader = cookieReaderCommand(browser, sites, `${base}.txt`);
   if (reader) {
-    const base = cookieRunPath(`dl-${job.id}`);
     const out = shq(`${base}.txt`);
     const status = shq(`${base}.status.json`);
     const retry = buildYtdlpArgs(job, prefs, ["--cookies", `${base}.txt`]);
     lines.push(
       `  rm -f ${out} ${status}`,
-      `  /usr/bin/open -W -n -g -a ${shq(reader)} --args --browser ${shq(browser.toLowerCase())} --sites ${shq(sites.join(","))} --out ${out} --status ${status} >> ${log} 2>&1`,
-      // `open -W` can return before the app is done (or never block, if it
-      // quits at once); the reader always ends by writing its status.
-      `  _waited=0; while [ ! -s ${status} ] && [ $_waited -lt ${READER_WAIT_SECONDS} ]; do sleep 1; _waited=$((_waited+1)); done`,
+      `  ${reader.map(shq).join(" ")} > ${status} 2>> ${log}`,
       `  if grep -qE '"ok" *: *true' ${status} 2>/dev/null; then`,
       `    ${retry.map(shq).join(" ")} >> ${log} 2>&1`,
       `    _code=$?`,
       `  else`,
-      `    echo "[cookies] $(cat ${status} 2>/dev/null || echo 'no result')" >> ${log}`,
+      `    echo "[cookies] $(if [ -s ${status} ]; then cat ${status}; else echo 'no result'; fi)" >> ${log}`,
       `  fi`,
       `  rm -f ${out} ${status}`,
     );
   } else {
-    // yt-dlp reads the browser itself and keeps the cookies in memory: no
-    // file is written.
+    // Firefox and Safari: yt-dlp reads the browser itself and keeps the
+    // cookies in memory, so no file is written.
     const retry = buildYtdlpArgs(job, prefs, [
       "--cookies-from-browser",
       browser.toLowerCase(),

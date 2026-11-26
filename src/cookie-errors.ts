@@ -12,7 +12,6 @@ export interface CookieFailure {
     | "not-installed"
     | "no-cookies"
     | "no-browser"
-    | "cancelled"
     | "still-blocked"
     | "other";
   title: string;
@@ -67,10 +66,8 @@ function folderState(dir: string): FolderState {
 const NO_URL_ERROR = "You must provide at least one URL";
 const EXTRACTED_COUNT = /Extracted (\d+) cookies from/;
 
-export const READER_APP_NAME = "Smart Video Downloader Cookies";
-
-// Chromium browsers: their cookie key is in the Keychain, and the cookie reader
-// app can read them.
+// Chromium browsers: their cookie key is in the Keychain, and the extension's
+// cookie reader reads them.
 const KEYCHAIN_BROWSERS = new Set([
   "Chrome",
   "Brave",
@@ -101,20 +98,17 @@ function lastErrorLine(output: string): string | null {
   return text.length > 160 ? `${text.slice(0, 157)}…` : text;
 }
 
-// yt-dlp runs as part of Raycast, so it is Raycast that macOS blocks. Chromium
-// browsers are better read by the cookie reader app than by giving Raycast
-// Full Disk Access.
+// The cookie reader and yt-dlp run as part of Raycast, so it is Raycast that
+// macOS blocks.
 function blockedFailure(browser: string): CookieFailure {
   return {
     kind: "blocked",
     title: `macOS blocked access to ${browser}`,
-    message: isChromiumBrowser(browser)
-      ? `Give Raycast Full Disk Access, or install ${READER_APP_NAME}.`
-      : "Give Raycast Full Disk Access, then restart Raycast.",
+    message: "Give Raycast Full Disk Access, then restart Raycast.",
   };
 }
 
-/** What the cookie reader app writes to its status file. */
+/** The JSON line the cookie reader prints. */
 export interface ReaderStatus {
   ok: boolean;
   kind: string;
@@ -133,11 +127,7 @@ export function readerFailure(
   const keyName = keychainName(browser);
   switch (status?.kind) {
     case "blocked":
-      return {
-        kind: "blocked",
-        title: `macOS blocked access to ${browser}`,
-        message: `Give ${READER_APP_NAME} Full Disk Access.`,
-      };
+      return blockedFailure(browser);
     case "not-installed":
       return {
         kind: "not-installed",
@@ -152,24 +142,11 @@ export function readerFailure(
       };
     case "no-cookies":
       return notSignedInFailure(browser, sites);
-    case "auth-cancelled":
-      return {
-        kind: "cancelled",
-        title: "Touch ID cancelled",
-        message: `${siteLabel(sites)} needs you signed in. Try again to use your ${browser} cookies.`,
-      };
-    case "auth-failed":
-    case "auth-unavailable":
-      return {
-        kind: "other",
-        title: "Touch ID failed",
-        message: status.message || "Try again.",
-      };
     case "keychain-denied":
       return {
         kind: "keychain",
         title: "Keychain access denied",
-        message: `Choose Always Allow for “${keyName} Safe Storage” when macOS asks.`,
+        message: `Allow access to “${keyName} Safe Storage” when macOS asks.`,
       };
     case "keychain-missing":
       return {
@@ -184,16 +161,12 @@ export function readerFailure(
         message: status.message,
       };
     case "timeout":
-      return {
-        kind: "timeout",
-        title: "Touch ID not answered",
-        message: "Try again and answer the prompt.",
-      };
+      return timeoutFailure(browser);
     default:
       return {
         kind: "other",
         title: "Could not read cookies",
-        message: status?.message || `${READER_APP_NAME} gave no result.`,
+        message: status?.message || "The cookie reader gave no result.",
       };
   }
 }

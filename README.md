@@ -37,10 +37,10 @@ Detects the video playing in your active browser tab, previews its metadata, and
 
 Downloads start without cookies. If a site asks you to sign in, the extension reads that site's cookies (for example only youtube.com's) from the browser set in **Cookies From** (your default browser unless you change it), and tries once more. The cookies are used for that download and then deleted.
 
-macOS only lets apps with Full Disk Access read Chrome's, Brave's, Edge's and Safari's data. There are two ways to allow it:
+- **Chrome, Brave, Edge and other Chromium browsers:** the extension reads the browser's cookie database itself and decrypts only the site's cookies. Each time, macOS asks for access to "Chrome Safe Storage" (or your browser's name) in the Keychain. Choose **Allow**: **Always Allow** would let any program read that key without asking.
+- **Firefox and Safari:** yt-dlp reads the browser. It loads every cookie into its memory, as it has no filter, and the extension keeps only the site's.
 
-- **Smart Video Downloader Cookies** (Chrome, Brave, Edge and other Chromium browsers): a small app in `helper/` that asks for Touch ID each time it reads, and reads only the site that asked. Build and install it with `helper/build.sh`, then give it Full Disk Access. Raycast needs nothing. See [helper/README.md](helper/README.md).
-- **Full Disk Access for Raycast** (any browser): yt-dlp reads the browser itself. This gives every Raycast extension access to your files.
+macOS only lets apps with Full Disk Access read Chrome's, Brave's, Edge's and Safari's data, so Raycast needs Full Disk Access (System Settings → Privacy & Security → Full Disk Access). That access applies to every Raycast extension.
 
 Set **Cookies From** to Off to never read cookies.
 
