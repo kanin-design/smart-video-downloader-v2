@@ -335,11 +335,22 @@ export function formatUploadDate(raw: string | undefined): string | null {
 
 // ── FORMAT OPERATIONS ────────────────────────────────────────────────────────
 
+function isHls(f: YtDlpFormat): boolean {
+  return f.protocol === "m3u8" || f.protocol === "m3u8_native";
+}
+
+// HLS formats are used only where no direct download exists: YouTube serves
+// some videos (age-restricted ones) above 360p only over HLS.
+function preferDirect(formats: YtDlpFormat[]): YtDlpFormat[] {
+  const direct = formats.filter((f) => !isHls(f));
+  return direct.length > 0 ? direct : formats;
+}
+
 export function deduplicateFormats(formats: YtDlpFormat[]): YtDlpFormat[] {
   const filtered = formats.filter((f) => {
     if (!f.vcodec || f.vcodec === "none") return false;
     if (f.format_note === "storyboard") return false;
-    if (["m3u8", "m3u8_native", "mhtml"].includes(f.protocol)) return false;
+    if (f.protocol === "mhtml") return false;
     if ((f.height ?? 0) < 144) return false;
     return true;
   });
@@ -353,7 +364,8 @@ export function deduplicateFormats(formats: YtDlpFormat[]): YtDlpFormat[] {
   }
 
   const result: YtDlpFormat[] = [];
-  for (const group of byHeight.values()) {
+  for (const heightGroup of byHeight.values()) {
+    const group = preferDirect(heightGroup);
     group.sort(
       (a, b) =>
         getCodecPriority(a.vcodec ?? "") - getCodecPriority(b.vcodec ?? ""),
@@ -424,12 +436,13 @@ export function selectBestFormat(
 export function selectBestAudioFormat(
   formats: YtDlpFormat[],
 ): YtDlpFormat | null {
-  const audio = formats.filter((f) => {
-    if (!f.acodec || f.acodec === "none") return false;
-    if (f.vcodec && f.vcodec !== "none") return false;
-    if (["m3u8", "m3u8_native"].includes(f.protocol)) return false;
-    return true;
-  });
+  const audio = preferDirect(
+    formats.filter((f) => {
+      if (!f.acodec || f.acodec === "none") return false;
+      if (f.vcodec && f.vcodec !== "none") return false;
+      return true;
+    }),
+  );
 
   if (audio.length === 0) return null;
 

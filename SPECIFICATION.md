@@ -199,9 +199,10 @@ If the user types a new URL before the previous fetch completes, cancel the prev
 **4. Format deduplication:**
 yt-dlp returns hundreds of format variants. Filter and deduplicate to useful choices:
 - Keep only formats with an actual video codec (vcodec is not "none" and not empty)
-- Exclude: storyboards (format_note is "storyboard"), HLS/mhtml streams (protocol is "m3u8", "m3u8_native", or "mhtml")
+- Exclude: storyboards (format_note is "storyboard") and mhtml streams (protocol is "mhtml")
 - Exclude resolutions below 144p
 - Group remaining formats by resolution height
+- For each height: if it has a direct format (protocol is not "m3u8" or "m3u8_native"), drop its HLS formats. HLS is used only where no direct download exists: YouTube serves some videos (age-restricted ones) above 360p only over HLS.
 - For each height: sort by codec priority (AV1/AV2=1, HEVC=2, H.264=3, VP9=4, VP8=5, other=6)
 - Iterate sorted formats for each height. Track which "friendly" codec names have been seen. Add the format if its friendly codec name hasn't been seen yet. Stop after adding 2 formats per height.
 - Result: up to 2 codec variants per resolution height, best quality first
@@ -215,7 +216,7 @@ yt-dlp returns hundreds of format variants. Filter and deduplicate to useful cho
 4. If no preference match: return the first format in the sorted list (already AV1 > HEVC > H.264 > VP9)
 
 **6. Audio-only selection:**
-- Filter for formats with an audio codec but no video codec, excluding HLS
+- Filter for formats with an audio codec but no video codec. If any of them is a direct format, drop the HLS ones.
 - Sort descending by `(tbr × 1000) + filesize_in_bytes` (higher total bandwidth + size = better quality)
 - Use top result
 
@@ -480,8 +481,9 @@ Progress is considered complete when either the file path is detected and the fi
 
 **Video format filtering:**
 - Keep only formats with an actual video codec (not "none")
-- Exclude: storyboards, HLS streams, resolutions below 144p
+- Exclude: storyboards, mhtml streams, resolutions below 144p
 - Group by resolution height
+- For each height: drop HLS formats if the height has a direct format
 - For each height: sort by codec priority (AV1/AV2=1, HEVC=2, H.264=3, VP9=4, VP8=5, other=6)
 - Iterate sorted formats for each height. Track friendly codec names already selected. Keep up to 2 formats per height with different friendly names.
 
@@ -504,7 +506,7 @@ AV1/AV2 (best) > HEVC > H.264 > VP9 > VP8 > everything else
 
 ### 8.5 Audio Format Selection
 
-- Filter: has audio codec, no video codec, not HLS
+- Filter: has audio codec, no video codec; HLS only if no direct audio format exists
 - Sort descending by `(tbr × 1000) + filesize_bytes`
 - Use the top result
 
